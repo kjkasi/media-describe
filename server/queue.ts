@@ -15,21 +15,30 @@ export function createQueue(db: DatabaseSync, dataDir: string) {
   const columns = db.prepare('PRAGMA table_info(jobs)').all() as { name: string }[];
   if (!columns.some(column => column.name === 'chapters')) db.exec('ALTER TABLE jobs ADD COLUMN chapters INTEGER NOT NULL DEFAULT 0');
   if (!columns.some(column => column.name === 'create_mkv')) db.exec('ALTER TABLE jobs ADD COLUMN create_mkv INTEGER NOT NULL DEFAULT 0');
-  const list = () => db.prepare(`SELECT jobs.id, video_id AS videoId, videos.name, status, stage, error, create_mkv AS createMkv FROM jobs JOIN videos ON videos.id = jobs.video_id ORDER BY position`).all() as Job[];
+  let pendingFailure: { id: string; message: string } | undefined;
+  const list = () => (db.prepare(`SELECT jobs.id, video_id AS videoId, videos.name, status, stage, error, create_mkv AS createMkv FROM jobs JOIN videos ON videos.id = jobs.video_id ORDER BY position`).all() as Job[]).map(job => pendingFailure?.id === job.id ? { ...job, status: 'failed', error: pendingFailure.message } : job);
   let busy = false;
   let active: { job: Job; controller: AbortController; done: Promise<void> } | undefined;
   const deleting = new Set<string>();
   async function run() {
     if (busy) return;
-    const job = list().find(item => item.status === 'waiting');
+    if (pendingFailure) {
+      try {
+        db.prepare("UPDATE jobs SET status = 'failed', error = ? WHERE id = ? AND status IN ('waiting', 'running')").run(pendingFailure.message, pendingFailure.id);
+        pendingFailure = undefined;
+      } catch { setTimeout(() => void run(), 2000); return; }
+    }
+    let job: Job | undefined;
+    try { job = list().find(item => item.status === 'waiting'); }
+    catch { setTimeout(() => void run(), 2000); return; }
     if (!job) return;
     busy = true;
     const controller = new AbortController();
     let finish!: () => void;
     const done = new Promise<void>(resolve => { finish = resolve; });
     active = { job, controller, done };
-    db.prepare("UPDATE jobs SET status = 'running', stage = ? WHERE id = ?").run(process.env.QUEUE_TEST_PROCESSOR_URL ? 'processing' : 'subtitles', job.id);
     try {
+      db.prepare("UPDATE jobs SET status = 'running', stage = ? WHERE id = ?").run(process.env.QUEUE_TEST_PROCESSOR_URL ? 'processing' : 'subtitles', job.id);
       const url = process.env.QUEUE_TEST_PROCESSOR_URL;
       if (url) {
         const response = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ videoId: job.videoId, jobId: job.id }), signal: controller.signal });
@@ -52,8 +61,14 @@ export function createQueue(db: DatabaseSync, dataDir: string) {
     } catch (err) {
       const code = (err as NodeJS.ErrnoException)?.code;
       const message = err instanceof Error ? err.message : 'Ошибка обработки';
-      db.prepare("UPDATE jobs SET status = 'failed', error = ? WHERE id = ? AND status = 'running'").run(code === 'ENOSPC' || code === 'EDQUOT' || /database or disk is full/i.test(message) ? 'Недостаточно места для обработки' : message, job.id);
-    } finally { active = undefined; busy = false; finish(); setImmediate(() => void run()); }
+      const failure = code === 'ENOSPC' || code === 'EDQUOT' || /database or disk is full/i.test(message) ? 'Недостаточно места для обработки' : message;
+      try { db.prepare("UPDATE jobs SET status = 'failed', error = ? WHERE id = ? AND status IN ('waiting', 'running')").run(failure, job.id); }
+      catch (writeError) {
+        const writeCode = (writeError as NodeJS.ErrnoException)?.code;
+        const writeMessage = writeError instanceof Error ? writeError.message : '';
+        pendingFailure = { id: job.id, message: writeCode === 'ENOSPC' || writeCode === 'EDQUOT' || /database or disk is full/i.test(writeMessage) ? 'Недостаточно места для обработки' : failure };
+      }
+    } finally { active = undefined; busy = false; finish(); if (pendingFailure) setTimeout(() => void run(), 2000); else setImmediate(() => void run()); }
   }
   setImmediate(() => void run());
   const send = (res: ServerResponse, status: number, body: unknown) => res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }).end(JSON.stringify(body));

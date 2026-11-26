@@ -2,16 +2,10 @@ import { spawn } from 'node:child_process';
 import { mkdtemp, readdir, readFile, rename, rm, writeFile, mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { readSettings } from './model-settings.js';
+import { timestamp } from './timestamp.js';
 
 const chunkSeconds = 600;
 type Cue = { start: number; end: number; text: string };
-
-function timestamp(ms: number, separator: string): string {
-  const hours = Math.floor(ms / 3600000);
-  const minutes = Math.floor(ms / 60000) % 60;
-  const seconds = Math.floor(ms / 1000) % 60;
-  return `${String(hours).padStart(2, '0')}:${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}${separator}${String(ms % 1000).padStart(3, '0')}`;
-}
 
 export async function createSubtitles(dataDir: string, videoId: string, signal: AbortSignal): Promise<void> {
   signal.throwIfAborted();

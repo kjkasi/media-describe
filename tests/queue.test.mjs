@@ -137,3 +137,23 @@ test('reprocessing without existing results still requires confirmation by anoth
     assert.equal((await request(server.url, `/api/videos/${video.id}/source`)).status, 200);
   } finally { await stop(server); await rm(dir, { recursive: true, force: true }); }
 });
+
+for (const blockedStatus of ['running|failed', 'failed']) test(`disk-full ${blockedStatus} writes report failure and recover after space is restored`, async () => {
+  const { mkdir, unlink } = await import('node:fs/promises'); const { DatabaseSync } = await import('node:sqlite');
+  const dir = await mkdtemp(join(tmpdir(), 'queue-full-')); const data = join(dir, 'data'); await mkdir(data);
+  await writeFile(join(dir, 'keys'), 'key\n'); const flag = join(dir, 'full'); await writeFile(flag, '');
+  const db = new DatabaseSync(join(data, 'library.sqlite'));
+  db.exec("CREATE TABLE videos (id TEXT PRIMARY KEY, name TEXT NOT NULL); INSERT INTO videos VALUES ('1234', 'one'); CREATE TABLE jobs (id TEXT PRIMARY KEY, video_id TEXT NOT NULL, status TEXT NOT NULL, stage TEXT, error TEXT, position INTEGER NOT NULL, chapters INTEGER NOT NULL DEFAULT 0, create_mkv INTEGER NOT NULL DEFAULT 0); INSERT INTO jobs VALUES ('abcd', '1234', 'waiting', NULL, NULL, 1, 0, 0)"); db.close();
+  const hook = join(dir, 'full.cjs'); await writeFile(hook, `const { DatabaseSync } = require('node:sqlite'); const fs = require('node:fs'); const original = DatabaseSync.prototype.prepare; DatabaseSync.prototype.prepare = function(sql) { const statement = original.call(this, sql); if (/UPDATE jobs SET status = '(${blockedStatus})'/.test(sql)) return new Proxy(statement, {get(target, property) { if (property === 'run') return (...args) => { if (fs.existsSync(${JSON.stringify(flag)})) throw new Error('database or disk is full'); return target.run(...args); }; const value = target[property]; return typeof value === 'function' ? value.bind(target) : value; }}); return statement; };`);
+  const child = spawn(process.execPath, ['--require', hook, 'dist/server/index.js'], { env: { ...process.env, KEYS_FILE: join(dir, 'keys'), DATA_DIR: data, PORT: '0' }, stdio: ['ignore', 'pipe', 'pipe'] });
+  const [chunk] = await once(child.stdout, 'data'); const url = `http://127.0.0.1:${String(chunk).match(/Listening on (\d+)/)[1]}`;
+  let restarted;
+  try {
+    const failed = await waitFor(async () => (await (await request(url, '/api/queue')).json()).find(j => j.status === 'failed'));
+    assert.match(failed.error, /Недостаточно места/); await unlink(flag);
+    await new Promise(resolve => setTimeout(resolve, 2500));
+    child.kill(); await once(child, 'exit'); restarted = await start(dir, '');
+    const persisted = await (await request(restarted.url, '/api/queue')).json();
+    assert.equal(persisted[0].status, 'failed'); assert.match(persisted[0].error, /Недостаточно места/);
+  } finally { if (child.exitCode === null && child.signalCode === null) { child.kill(); await once(child, 'exit'); } if (restarted) await stop(restarted); await rm(dir, { recursive: true, force: true }); }
+});

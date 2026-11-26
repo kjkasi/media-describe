@@ -162,3 +162,16 @@ test('browser downloads generated SRT and VTT subtitles', { skip: !hasFfmpeg && 
     }
   } finally { await browser?.close(); if (server.exitCode === null) { server.kill(); await once(server, 'exit'); } whisper.close(); await rm(dir, { recursive: true, force: true }); }
 });
+
+test('source downloads use browser streaming without exposing the access key in the URL', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'browser-stream-')); await writeFile(join(dir, 'keys'), 'valid-key\n');
+  const server = spawn(process.execPath, ['dist/server/index.js'], { env: { ...process.env, KEYS_FILE: join(dir, 'keys'), DATA_DIR: dir, PORT: '0', FFMPEG_PATH: process.execPath }, stdio: ['ignore', 'pipe', 'inherit'] }); let browser;
+  try {
+    const [chunk] = await once(server.stdout, 'data'); const url = `http://127.0.0.1:${String(chunk).match(/Listening on (\d+)/)[1]}`;
+    assert.equal((await fetch(url + '/api/videos', { method: 'POST', headers: { Authorization: 'Bearer valid-key', 'X-File-Name': 'source.mp4' }, body: 'fixture' })).status, 201);
+    browser = await chromium.launch(process.env.BROWSER_EXECUTABLE ? { executablePath: process.env.BROWSER_EXECUTABLE } : {}); const page = await browser.newPage(); await page.goto(url);
+    await page.getByLabel('Ключ доступа').fill('valid-key'); await page.getByRole('button', { name: 'Войти' }).click(); await page.getByText('source.mp4').waitFor();
+    const [download] = await Promise.all([page.waitForEvent('download'), page.getByRole('button', { name: 'Скачать', exact: true }).click()]);
+    assert.match(download.url(), /^http/); assert.doesNotMatch(download.url(), /valid-key/); assert.equal(download.suggestedFilename(), 'source.mp4');
+  } finally { await browser?.close(); if (server.exitCode === null) { server.kill(); await once(server, 'exit'); } await rm(dir, { recursive: true, force: true }); }
+});

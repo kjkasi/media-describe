@@ -1,6 +1,7 @@
 import { mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { readSettings } from './model-settings.js';
+import { timestamp as formatTimestamp } from './timestamp.js';
 
 const chunkLength = 12000;
 type Cue = { start: number; end: number; text: string };
@@ -11,9 +12,7 @@ function milliseconds(value: string): number {
   if (!match) throw new Error('Некорректные временные отметки субтитров');
   return Number(match[1]) * 3600000 + Number(match[2]) * 60000 + Number(match[3]) * 1000 + Number(match[4]);
 }
-function timestamp(ms: number): string {
-  return `${String(Math.floor(ms / 3600000)).padStart(2, '0')}:${String(Math.floor(ms / 60000) % 60).padStart(2, '0')}:${String(Math.floor(ms / 1000) % 60).padStart(2, '0')}.${String(ms % 1000).padStart(3, '0')}`;
-}
+const timestamp = (ms: number) => formatTimestamp(ms, '.');
 
 export async function createChapters(dataDir: string, videoId: string, signal: AbortSignal): Promise<void> {
   signal.throwIfAborted();

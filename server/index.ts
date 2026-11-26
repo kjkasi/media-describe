@@ -41,13 +41,40 @@ function validateVideo(file: string): Promise<boolean> {
 function error(res: import('node:http').ServerResponse, status: number, message: string) {
   if (!res.headersSent && !res.destroyed) res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' }).end(JSON.stringify({ error: message }));
 }
+function streamFile(file: string, res: import('node:http').ServerResponse) {
+  const stream = createReadStream(file);
+  stream.on('error', () => { if (!res.headersSent) res.writeHead(404).end(); else res.destroy(); });
+  res.on('close', () => stream.destroy());
+  stream.pipe(res);
+}
+const downloadTickets = new Map<string, { path: string; expires: number }>();
+const downloadPath = /^\/api\/videos\/[0-9a-f-]+\/(?:source|video\.mkv|subtitles\.(?:srt|vtt)|chapters\.(?:ffmetadata|vtt))$/;
 const server = createServer(async (req, res) => {
-  const path = new URL(req.url || '/', 'http://localhost').pathname;
+  const requestUrl = new URL(req.url || '/', 'http://localhost');
+  const path = requestUrl.pathname;
   if (path.startsWith('/api/')) {
     const authorization = req.headers.authorization;
-    if (!authorization?.startsWith('Bearer ') || !keys.has(authorization.slice(7))) {
+    const ticket = req.method === 'GET' && downloadPath.test(path) ? requestUrl.searchParams.get('ticket') : null;
+    const grant = ticket ? downloadTickets.get(ticket) : undefined;
+    const authorizedTicket = !!grant && grant.path === path && grant.expires > Date.now();
+    if (authorizedTicket) downloadTickets.delete(ticket!);
+    if (!authorizedTicket && (!authorization?.startsWith('Bearer ') || !keys.has(authorization.slice(7)))) {
       error(res, 401, 'Unauthorized'); return;
     }
+    if (req.method === 'POST' && path === '/api/download-ticket') {
+      let text = '';
+      try {
+        for await (const chunk of req) { text += chunk; if (text.length > 4096) throw new Error(); }
+        const body = JSON.parse(text) as { path?: unknown };
+        if (typeof body.path !== 'string' || !downloadPath.test(body.path)) throw new Error();
+        const now = Date.now();
+        for (const [key, item] of downloadTickets) if (item.expires <= now) downloadTickets.delete(key);
+        const token = randomUUID(); downloadTickets.set(token, { path: body.path, expires: now + 60_000 });
+        res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer' }).end(JSON.stringify({ downloadUrl: `${body.path}?ticket=${token}` }));
+      } catch { error(res, 400, 'Некорректный запрос'); }
+      return;
+    }
+    if (downloadPath.test(path)) { res.setHeader('Cache-Control', 'no-store'); res.setHeader('Referrer-Policy', 'no-referrer'); }
     if (await handleQueue(req, res, path)) return;
     if (path === '/api/model-settings/status') {
       void handleModelStatus(req, res);
@@ -100,28 +127,28 @@ const server = createServer(async (req, res) => {
       const file = join(dataDir, 'results', chapter[1], 'chapters', `chapters.${chapter[2]}`);
       if (!db.prepare('SELECT id FROM videos WHERE id = ?').get(chapter[1]) || !existsSync(file)) { res.writeHead(404).end(); return; }
       res.writeHead(200, { 'Content-Type': chapter[2] === 'vtt' ? 'text/vtt; charset=utf-8' : 'text/plain; charset=utf-8', 'Content-Disposition': `attachment; filename="chapters.${chapter[2]}"` });
-      createReadStream(file).pipe(res); return;
+      streamFile(file, res); return;
     }
     const mkv = path.match(/^\/api\/videos\/([0-9a-f-]+)\/video\.mkv$/);
     if (req.method === 'GET' && mkv) {
       const file = join(dataDir, 'results', mkv[1], 'video.mkv');
       if (!db.prepare('SELECT id FROM videos WHERE id = ?').get(mkv[1]) || !existsSync(file)) { res.writeHead(404).end(); return; }
       res.writeHead(200, { 'Content-Type': 'video/x-matroska', 'Content-Disposition': 'attachment; filename="video.mkv"' });
-      createReadStream(file).pipe(res); return;
+      streamFile(file, res); return;
     }
     const subtitle = path.match(/^\/api\/videos\/([0-9a-f-]+)\/subtitles\.(srt|vtt)$/);
     if (req.method === 'GET' && subtitle) {
       const file = join(dataDir, 'results', subtitle[1], `subtitles.${subtitle[2]}`);
       if (!db.prepare('SELECT id FROM videos WHERE id = ?').get(subtitle[1]) || !existsSync(file)) { res.writeHead(404).end(); return; }
       res.writeHead(200, { 'Content-Type': subtitle[2] === 'vtt' ? 'text/vtt; charset=utf-8' : 'application/x-subrip; charset=utf-8', 'Content-Disposition': `attachment; filename="subtitles.${subtitle[2]}"` });
-      createReadStream(file).pipe(res); return;
+      streamFile(file, res); return;
     }
     const match = path.match(/^\/api\/videos\/([0-9a-f-]+)\/source$/);
     if (req.method === 'GET' && match) {
       const video = db.prepare('SELECT name FROM videos WHERE id = ?').get(match[1]) as { name: string } | undefined;
       if (!video || !existsSync(join(sourceDir, match[1]))) { res.writeHead(404).end(); return; }
       res.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Content-Disposition': `attachment; filename*=UTF-8''${encodeURIComponent(video.name)}` });
-      createReadStream(join(sourceDir, match[1])).pipe(res); return;
+      streamFile(join(sourceDir, match[1]), res); return;
     }
     res.writeHead(404).end(); return;
   }

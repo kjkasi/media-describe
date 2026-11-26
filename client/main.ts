@@ -122,38 +122,18 @@ class AppComponent {
     const waiting = this.jobs.filter(item => item.status === 'waiting'); const index = waiting.findIndex(item => item.id === job.id); const other = waiting[index + direction];
     if (other) void this.queueAction(`/api/queue/${direction < 0 ? job.id : other.id}/move`, 'POST', { beforeId: direction < 0 ? other.id : job.id });
   }
-  async download(video: Video) {
+  private async downloadFile(path: string, filename: string, message: string) {
     try {
-      const response = await fetch(`/api/videos/${video.id}/source`, { headers: { Authorization: `Bearer ${this.key}` } });
+      const response = await fetch('/api/download-ticket', { method: 'POST', headers: { ...this.headers(), 'Content-Type': 'application/json' }, body: JSON.stringify({ path }) });
       if (!response.ok) throw new Error();
-      const url = URL.createObjectURL(await response.blob());
-      const link = document.createElement('a'); link.href = url; link.download = video.name; link.click(); URL.revokeObjectURL(url);
-    } catch { this.error = 'Не удалось скачать видео'; this.changeDetector.detectChanges(); }
+      const { downloadUrl } = await response.json();
+      const link = document.createElement('a'); link.href = downloadUrl; link.download = filename; link.rel = 'noreferrer'; link.click();
+    } catch { this.error = message; this.changeDetector.detectChanges(); }
   }
-  async downloadMkv(video: Video) {
-    try {
-      const response = await fetch(`/api/videos/${video.id}/video.mkv`, { headers: this.headers() });
-      if (!response.ok) throw new Error();
-      const url = URL.createObjectURL(await response.blob());
-      const link = document.createElement('a'); link.href = url; link.download = 'video.mkv'; link.click(); URL.revokeObjectURL(url);
-    } catch { this.error = 'Не удалось скачать MKV'; this.changeDetector.detectChanges(); }
-  }
-  async downloadSubtitles(video: Video, format: 'srt' | 'vtt') {
-    try {
-      const response = await fetch(`/api/videos/${video.id}/subtitles.${format}`, { headers: this.headers() });
-      if (!response.ok) throw new Error();
-      const url = URL.createObjectURL(await response.blob());
-      const link = document.createElement('a'); link.href = url; link.download = `subtitles.${format}`; link.click(); URL.revokeObjectURL(url);
-    } catch { this.error = 'Не удалось скачать субтитры'; this.changeDetector.detectChanges(); }
-  }
-  async downloadChapters(video: Video, format: 'ffmetadata' | 'vtt') {
-    try {
-      const response = await fetch(`/api/videos/${video.id}/chapters.${format}`, { headers: this.headers() });
-      if (!response.ok) throw new Error();
-      const url = URL.createObjectURL(await response.blob());
-      const link = document.createElement('a'); link.href = url; link.download = `chapters.${format}`; link.click(); URL.revokeObjectURL(url);
-    } catch { this.error = 'Не удалось скачать главы'; this.changeDetector.detectChanges(); }
-  }
+  download(video: Video) { return this.downloadFile(`/api/videos/${video.id}/source`, video.name, 'Не удалось скачать видео'); }
+  downloadMkv(video: Video) { return this.downloadFile(`/api/videos/${video.id}/video.mkv`, 'video.mkv', 'Не удалось скачать MKV'); }
+  downloadSubtitles(video: Video, format: 'srt' | 'vtt') { return this.downloadFile(`/api/videos/${video.id}/subtitles.${format}`, `subtitles.${format}`, 'Не удалось скачать субтитры'); }
+  downloadChapters(video: Video, format: 'ffmetadata' | 'vtt') { return this.downloadFile(`/api/videos/${video.id}/chapters.${format}`, `chapters.${format}`, 'Не удалось скачать главы'); }
   private headers() { return { Authorization: `Bearer ${localStorage.getItem('accessKey')}` }; }
   statusText(status: string) { return ({ available: 'доступен', unavailable: 'недоступен', unconfigured: 'не настроен' } as Record<string, string>)[status] || 'проверяется'; }
   async loadSettings() {
