@@ -9,3 +9,5 @@
 - Ticket 03: persistent queue implemented in 7bc7137; see issues/03-queue.md.
 
 - Ticket 05: subtitle generation implemented in 3f2feee; see issues/05-subtitles.md.
+
+- Tickets 06–08: chapters, MKV and cancellation integrated in 6605883; see ticket answers.
