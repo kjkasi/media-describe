@@ -4,7 +4,7 @@ import { ChangeDetectorRef, Component, inject } from '@angular/core';
 import { bootstrapApplication } from '@angular/platform-browser';
 import { CommonModule } from '@angular/common';
 
-interface Video { id: string; name: string; subtitles: boolean; }
+interface Video { id: string; name: string; subtitles: boolean; mkv: boolean; }
 interface Job { id: string; videoId: string; name: string; status: string; stage: string | null; error: string | null; }
 @Component({
   selector: 'app-root', standalone: true, imports: [CommonModule],
@@ -24,7 +24,7 @@ interface Job { id: string; videoId: string; name: string; status: string; stage
         </form>
         <p *ngIf="uploading">Загрузка и проверка видео…</p>
         <p *ngIf="!videos.length">Библиотека пуста</p>
-        <ul><li *ngFor="let video of videos">{{ video.name }} <button type="button" (click)="download(video)">Скачать</button> <button type="button" (click)="enqueue(video)">В очередь</button> <ng-container *ngIf="video.subtitles"><button type="button" (click)="downloadSubtitles(video, 'srt')">Скачать SRT</button> <button type="button" (click)="downloadSubtitles(video, 'vtt')">Скачать VTT</button></ng-container></li></ul>
+        <ul><li *ngFor="let video of videos">{{ video.name }} <button type="button" (click)="download(video)">Скачать</button> <label><input #createMkv type="checkbox"> Создать MKV</label> <button type="button" (click)="enqueue(video, createMkv.checked)">В очередь</button> <ng-container *ngIf="video.subtitles"><button type="button" (click)="downloadSubtitles(video, 'srt')">Скачать SRT</button> <button type="button" (click)="downloadSubtitles(video, 'vtt')">Скачать VTT</button></ng-container> <button *ngIf="video.mkv" type="button" (click)="downloadMkv(video)">Скачать MKV</button></li></ul>
         <h2>Очередь обработки</h2>
         <p *ngIf="!jobs.length">Очередь пуста</p>
         <ol><li *ngFor="let job of jobs">{{ job.name }} — {{ jobStatus(job) }} <span *ngIf="job.error">{{ job.error }}</span>
@@ -99,7 +99,7 @@ class AppComponent {
     } catch { this.error = 'Не удалось обновить очередь'; }
     this.changeDetector.detectChanges();
   }
-  jobStatus(job: Job) { const stage = job.stage === 'subtitles' ? 'субтитры' : 'обработка'; return ({ waiting: 'Ожидает', running: `Выполняется: ${stage}`, completed: 'Завершено', failed: `Ошибка: ${stage}`, cancelled: 'Отменено', interrupted: 'Прервано' } as Record<string, string>)[job.status] || job.status; }
+  jobStatus(job: Job) { const stage = job.stage === 'subtitles' ? 'субтитры' : job.stage === 'mkv' ? 'создание MKV' : 'обработка'; return ({ waiting: 'Ожидает', running: `Выполняется: ${stage}`, completed: 'Завершено', failed: `Ошибка: ${stage}`, cancelled: 'Отменено', interrupted: 'Прервано' } as Record<string, string>)[job.status] || job.status; }
   canMove(job: Job, direction: number) { const waiting = this.jobs.filter(item => item.status === 'waiting'); const index = waiting.findIndex(item => item.id === job.id); return index >= 0 && index + direction >= 0 && index + direction < waiting.length; }
   async queueAction(path: string, method: string, body?: object) {
     try {
@@ -108,9 +108,9 @@ class AppComponent {
       this.error = ''; await this.refreshShared();
     } catch (err) { this.error = err instanceof Error ? err.message : 'Ошибка очереди'; this.changeDetector.detectChanges(); }
   }
-  enqueue(video: Video) {
-    if (video.subtitles && !window.confirm('Повторная обработка удалит все старые результаты. Продолжить?')) return;
-    void this.queueAction('/api/queue', 'POST', { videoId: video.id, ...(video.subtitles ? { confirmReplace: true } : {}) });
+  enqueue(video: Video, createMkv: boolean) {
+    if ((video.subtitles || video.mkv) && !window.confirm('Повторная обработка удалит все старые результаты. Продолжить?')) return;
+    void this.queueAction('/api/queue', 'POST', { videoId: video.id, createMkv, ...(video.subtitles || video.mkv ? { confirmReplace: true } : {}) });
   }
   cancel(job: Job) { void this.queueAction(`/api/queue/${job.id}`, 'DELETE'); }
   move(job: Job, direction: number) {
@@ -124,6 +124,14 @@ class AppComponent {
       const url = URL.createObjectURL(await response.blob());
       const link = document.createElement('a'); link.href = url; link.download = video.name; link.click(); URL.revokeObjectURL(url);
     } catch { this.error = 'Не удалось скачать видео'; this.changeDetector.detectChanges(); }
+  }
+  async downloadMkv(video: Video) {
+    try {
+      const response = await fetch(`/api/videos/${video.id}/video.mkv`, { headers: this.headers() });
+      if (!response.ok) throw new Error();
+      const url = URL.createObjectURL(await response.blob());
+      const link = document.createElement('a'); link.href = url; link.download = 'video.mkv'; link.click(); URL.revokeObjectURL(url);
+    } catch { this.error = 'Не удалось скачать MKV'; this.changeDetector.detectChanges(); }
   }
   async downloadSubtitles(video: Video, format: 'srt' | 'vtt') {
     try {
