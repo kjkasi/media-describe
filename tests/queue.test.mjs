@@ -63,7 +63,7 @@ test('restart marks the running job interrupted and resumes persisted waiting jo
     assert.equal((await request(server.url, '/api/queue', 'GET', undefined, 'bad')).status, 401);
     pending[1].end('ok');
     await waitFor(async () => (await (await request(server.url, '/api/queue')).json()).find(j => j.id === jobs[1].id).status === 'completed');
-    const retry = await request(server.url, '/api/queue', 'POST', { videoId: queue.find(j => j.id === jobs[0].id).videoId });
+    const retry = await request(server.url, '/api/queue', 'POST', { videoId: queue.find(j => j.id === jobs[0].id).videoId, confirmReplace: true });
     assert.equal(retry.status, 201);
     await waitFor(() => pending.length === 3); pending[2].end('ok');
     const retried = await retry.json();
@@ -103,4 +103,37 @@ test('cancelling a running job aborts its processor and starts the next job', as
     pending[1].end('ok');
     await waitFor(async () => (await (await request(server.url, '/api/queue')).json()).find(j => j.id === jobs[1].id).status === 'completed');
   } finally { for (const res of pending) res.end(); await stop(server); processor.close(); await rm(dir, { recursive: true, force: true }); }
+});
+
+test('deleting a running video requires confirmation, aborts processing and removes it for all users', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'video-delete-')); await writeFile(join(dir, 'keys'), 'key\nother\n');
+  const pending = []; const processor = createServer((req, res) => { pending.push(res); req.resume(); });
+  processor.listen(0, '127.0.0.1'); await once(processor, 'listening');
+  const server = await start(dir, `http://127.0.0.1:${processor.address().port}`);
+  try {
+    const video = await (await fetch(server.url + '/api/videos', { method: 'POST', headers: { ...auth, 'X-File-Name': 'one' }, body: 'fixture' })).json();
+    const job = await (await request(server.url, '/api/queue', 'POST', { videoId: video.id })).json();
+    await waitFor(() => pending.length === 1);
+    assert.equal((await request(server.url, `/api/videos/${video.id}`, 'DELETE')).status, 409);
+    assert.equal((await request(server.url, `/api/videos/${video.id}/source`, 'GET', undefined, 'other')).status, 200);
+    const closed = once(pending[0], 'close');
+    assert.equal((await request(server.url, `/api/videos/${video.id}`, 'DELETE', { confirm: true }, 'other')).status, 200);
+    await closed;
+    assert.equal((await request(server.url, `/api/videos/${video.id}/source`)).status, 404);
+    assert.deepEqual(await (await request(server.url, '/api/videos')).json(), []);
+    assert.equal((await (await request(server.url, '/api/queue')).json()).some(item => item.id === job.id), false);
+  } finally { for (const res of pending) res.end(); await stop(server); processor.close(); await rm(dir, { recursive: true, force: true }); }
+});
+
+test('reprocessing without existing results still requires confirmation by another user', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'video-reprocess-')); await writeFile(join(dir, 'keys'), 'key\nother\n');
+  const server = await start(dir, '');
+  try {
+    const video = await (await fetch(server.url + '/api/videos', { method: 'POST', headers: { ...auth, 'X-File-Name': 'one' }, body: 'fixture' })).json();
+    const job = await (await request(server.url, '/api/queue', 'POST', { videoId: video.id })).json();
+    await waitFor(async () => (await (await request(server.url, '/api/queue')).json()).find(item => item.id === job.id && item.status === 'failed'));
+    assert.equal((await request(server.url, '/api/queue', 'POST', { videoId: video.id }, 'other')).status, 409);
+    assert.equal((await request(server.url, '/api/queue', 'POST', { videoId: video.id, confirmReplace: true }, 'other')).status, 201);
+    assert.equal((await request(server.url, `/api/videos/${video.id}/source`)).status, 200);
+  } finally { await stop(server); await rm(dir, { recursive: true, force: true }); }
 });

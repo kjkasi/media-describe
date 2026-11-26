@@ -17,14 +17,17 @@ export function createQueue(db: DatabaseSync, dataDir: string) {
   if (!columns.some(column => column.name === 'create_mkv')) db.exec('ALTER TABLE jobs ADD COLUMN create_mkv INTEGER NOT NULL DEFAULT 0');
   const list = () => db.prepare(`SELECT jobs.id, video_id AS videoId, videos.name, status, stage, error, create_mkv AS createMkv FROM jobs JOIN videos ON videos.id = jobs.video_id ORDER BY position`).all() as Job[];
   let busy = false;
-  let active: { job: Job; controller: AbortController } | undefined;
+  let active: { job: Job; controller: AbortController; done: Promise<void> } | undefined;
+  const deleting = new Set<string>();
   async function run() {
     if (busy) return;
     const job = list().find(item => item.status === 'waiting');
     if (!job) return;
     busy = true;
     const controller = new AbortController();
-    active = { job, controller };
+    let finish!: () => void;
+    const done = new Promise<void>(resolve => { finish = resolve; });
+    active = { job, controller, done };
     db.prepare("UPDATE jobs SET status = 'running', stage = ? WHERE id = ?").run(process.env.QUEUE_TEST_PROCESSOR_URL ? 'processing' : 'subtitles', job.id);
     try {
       const url = process.env.QUEUE_TEST_PROCESSOR_URL;
@@ -50,11 +53,33 @@ export function createQueue(db: DatabaseSync, dataDir: string) {
       const code = (err as NodeJS.ErrnoException)?.code;
       const message = err instanceof Error ? err.message : 'Ошибка обработки';
       db.prepare("UPDATE jobs SET status = 'failed', error = ? WHERE id = ? AND status = 'running'").run(code === 'ENOSPC' || code === 'EDQUOT' || /database or disk is full/i.test(message) ? 'Недостаточно места для обработки' : message, job.id);
-    } finally { active = undefined; busy = false; setImmediate(() => void run()); }
+    } finally { active = undefined; busy = false; finish(); setImmediate(() => void run()); }
   }
   setImmediate(() => void run());
   const send = (res: ServerResponse, status: number, body: unknown) => res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }).end(JSON.stringify(body));
   return async (req: IncomingMessage, res: ServerResponse, path: string): Promise<boolean> => {
+    const video = path.match(/^\/api\/videos\/([0-9a-f-]+)$/);
+    if (req.method === 'DELETE' && video) {
+      let body: { confirm?: unknown };
+      try { let text = ''; for await (const chunk of req) { text += chunk; if (text.length > 4096) throw new Error(); } body = text ? JSON.parse(text) : {}; }
+      catch { send(res, 400, { error: 'Некорректный запрос' }); return true; }
+      const id = video[1];
+      if (!db.prepare('SELECT id FROM videos WHERE id = ?').get(id)) { send(res, 404, { error: 'Видео не найдено' }); return true; }
+      if (body?.confirm !== true) { send(res, 409, { error: 'Подтвердите удаление видео и результатов' }); return true; }
+      if (deleting.has(id)) { send(res, 409, { error: 'Видео уже удаляется' }); return true; }
+      deleting.add(id);
+      try {
+        db.prepare("UPDATE jobs SET status = 'cancelled', stage = NULL WHERE video_id = ? AND status IN ('waiting', 'running')").run(id);
+        if (active?.job.videoId === id) { const current = active; current.controller.abort(); await current.done; }
+        rmSync(join(dataDir, 'results', id), { recursive: true, force: true });
+        rmSync(join(dataDir, 'sources', id), { force: true });
+        db.prepare('DELETE FROM jobs WHERE video_id = ?').run(id);
+        db.prepare('DELETE FROM videos WHERE id = ?').run(id);
+        send(res, 200, { ok: true });
+      } catch { send(res, 500, { error: 'Не удалось удалить видео и результаты' }); }
+      finally { deleting.delete(id); }
+      return true;
+    }
     if (path !== '/api/queue' && !path.startsWith('/api/queue/')) return false;
     if (req.method === 'GET' && path === '/api/queue') { send(res, 200, list()); return true; }
     const match = path.match(/^\/api\/queue\/([0-9a-f-]+)(\/move)?$/);
@@ -70,11 +95,11 @@ export function createQueue(db: DatabaseSync, dataDir: string) {
       if (path === '/api/queue') {
         if (body.createMkv !== undefined && typeof body.createMkv !== 'boolean') { send(res, 400, { error: 'Некорректный выбор MKV' }); return true; }
         if (typeof body.videoId !== 'string' || !db.prepare('SELECT id FROM videos WHERE id = ?').get(body.videoId)) { send(res, 404, { error: 'Видео не найдено' }); return true; }
-        if (active?.job.videoId === body.videoId || db.prepare("SELECT id FROM jobs WHERE video_id = ? AND status IN ('waiting', 'running')").get(body.videoId)) { send(res, 409, { error: 'Видео уже в очереди' }); return true; }
+        if (deleting.has(body.videoId) || active?.job.videoId === body.videoId || db.prepare("SELECT id FROM jobs WHERE video_id = ? AND status IN ('waiting', 'running')").get(body.videoId)) { send(res, 409, { error: 'Видео уже в очереди' }); return true; }
         if (body.chapters !== undefined && typeof body.chapters !== 'boolean') { send(res, 400, { error: 'Некорректный выбор глав' }); return true; }
         const results = join(dataDir, 'results', body.videoId);
+        if ((existsSync(results) || db.prepare('SELECT id FROM jobs WHERE video_id = ?').get(body.videoId)) && body.confirmReplace !== true) { send(res, 409, { error: 'Подтвердите удаление всех старых результатов' }); return true; }
         if (existsSync(results)) {
-          if (body.confirmReplace !== true) { send(res, 409, { error: 'Подтвердите удаление всех старых результатов' }); return true; }
           try { rmSync(results, { recursive: true, force: true }); } catch { send(res, 500, { error: 'Не удалось удалить старые результаты' }); return true; }
         }
         const id = randomUUID();

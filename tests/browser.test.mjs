@@ -115,6 +115,19 @@ test('users see shared queue changes without reloading', async () => {
     await first.getByRole('button', { name: 'В очередь' }).click();
     await second.getByText('Выполняется: обработка').waitFor({ timeout: 10000 });
     pending[0].end('ok'); await second.getByText('Завершено').waitFor({ timeout: 10000 });
+    await first.getByText('Завершено').waitFor({ timeout: 10000 });
+    first.once('dialog', dialog => { assert.match(dialog.message(), /старые результаты/); return dialog.dismiss(); });
+    await first.getByRole('button', { name: 'В очередь' }).click();
+    assert.equal(pending.length, 1);
+    first.once('dialog', dialog => dialog.accept());
+    await first.getByRole('button', { name: 'В очередь' }).click();
+    await second.getByText('Выполняется: обработка').waitFor({ timeout: 10000 });
+    first.once('dialog', dialog => dialog.dismiss());
+    await first.getByRole('button', { name: 'Удалить видео' }).click();
+    assert.equal(await first.getByText('shared.mp4', { exact: false }).count() > 0, true);
+    first.once('dialog', dialog => { assert.match(dialog.message(), /удал/i); return dialog.accept(); });
+    await first.getByRole('button', { name: 'Удалить видео' }).click();
+    await second.getByText('Библиотека пуста').waitFor({ timeout: 10000 });
   } finally { for (const res of pending) res.end(); await browser?.close(); if (server.exitCode === null) { server.kill(); await once(server, 'exit'); } processor.close(); await rm(dir, { recursive: true, force: true }); }
 });
 
@@ -139,6 +152,13 @@ test('browser downloads generated SRT and VTT subtitles', { skip: !hasFfmpeg && 
     for (const format of ['SRT', 'VTT']) {
       const [download] = await Promise.all([page.waitForEvent('download'), page.getByRole('button', { name: `Скачать ${format}` }).click()]);
       assert.match(await readFile(await download.path(), 'utf8'), /Привет/);
+    }
+    const video = (await (await fetch(url + '/api/videos', { headers: { Authorization: 'Bearer valid-key' } })).json())[0];
+    page.once('dialog', dialog => dialog.accept());
+    await page.getByRole('button', { name: 'Удалить видео' }).click();
+    await page.getByText('Библиотека пуста').waitFor();
+    for (const path of ['source', 'subtitles.srt', 'subtitles.vtt']) {
+      assert.equal((await fetch(`${url}/api/videos/${video.id}/${path}`, { headers: { Authorization: 'Bearer valid-key' } })).status, 404);
     }
   } finally { await browser?.close(); if (server.exitCode === null) { server.kill(); await once(server, 'exit'); } whisper.close(); await rm(dir, { recursive: true, force: true }); }
 });

@@ -24,7 +24,7 @@ interface Job { id: string; videoId: string; name: string; status: string; stage
         </form>
         <p *ngIf="uploading">Загрузка и проверка видео…</p>
         <p *ngIf="!videos.length">Библиотека пуста</p>
-        <ul><li *ngFor="let video of videos">{{ video.name }} <button type="button" (click)="download(video)">Скачать</button> <label><input #chapters type="checkbox"> Создать главы</label> <label><input #createMkv type="checkbox"> Создать MKV</label> <button type="button" (click)="enqueue(video, chapters.checked, createMkv.checked)">В очередь</button> <ng-container *ngIf="video.subtitles"><button type="button" (click)="downloadSubtitles(video, 'srt')">Скачать SRT</button> <button type="button" (click)="downloadSubtitles(video, 'vtt')">Скачать VTT</button></ng-container> <ng-container *ngIf="video.chapters"><button type="button" (click)="downloadChapters(video, 'ffmetadata')">Скачать главы ffmetadata</button> <button type="button" (click)="downloadChapters(video, 'vtt')">Скачать главы VTT</button></ng-container><button *ngIf="video.mkv" type="button" (click)="downloadMkv(video)">Скачать MKV</button></li></ul>
+        <ul><li *ngFor="let video of videos">{{ video.name }} <button type="button" (click)="download(video)">Скачать</button> <label><input #chapters type="checkbox"> Создать главы</label> <label><input #createMkv type="checkbox"> Создать MKV</label> <button type="button" (click)="enqueue(video, chapters.checked, createMkv.checked)">В очередь</button> <button type="button" (click)="deleteVideo(video)">Удалить видео</button> <ng-container *ngIf="video.subtitles"><button type="button" (click)="downloadSubtitles(video, 'srt')">Скачать SRT</button> <button type="button" (click)="downloadSubtitles(video, 'vtt')">Скачать VTT</button></ng-container> <ng-container *ngIf="video.chapters"><button type="button" (click)="downloadChapters(video, 'ffmetadata')">Скачать главы ffmetadata</button> <button type="button" (click)="downloadChapters(video, 'vtt')">Скачать главы VTT</button></ng-container><button *ngIf="video.mkv" type="button" (click)="downloadMkv(video)">Скачать MKV</button></li></ul>
         <h2>Очередь обработки</h2>
         <p *ngIf="!jobs.length">Очередь пуста</p>
         <ol><li *ngFor="let job of jobs">{{ job.name }} — {{ jobStatus(job) }} <span *ngIf="job.error">{{ job.error }}</span>
@@ -109,9 +109,13 @@ class AppComponent {
     } catch (err) { this.error = err instanceof Error ? err.message : 'Ошибка очереди'; this.changeDetector.detectChanges(); }
   }
   enqueue(video: Video, chapters: boolean, createMkv: boolean) {
-    const hasResults = video.subtitles || video.chapters || video.mkv;
-    if (hasResults && !window.confirm('Повторная обработка удалит все старые результаты. Продолжить?')) return;
-    void this.queueAction('/api/queue', 'POST', { videoId: video.id, chapters, createMkv, ...(hasResults ? { confirmReplace: true } : {}) });
+    const reprocessing = video.subtitles || video.chapters || video.mkv || this.jobs.some(job => job.videoId === video.id);
+    if (reprocessing && !window.confirm('Повторная обработка удалит все старые результаты. Продолжить?')) return;
+    void this.queueAction('/api/queue', 'POST', { videoId: video.id, chapters, createMkv, ...(reprocessing ? { confirmReplace: true } : {}) });
+  }
+  deleteVideo(video: Video) {
+    if (!window.confirm('Удалить исходное видео и все результаты? Активная обработка будет отменена.')) return;
+    void this.queueAction(`/api/videos/${video.id}`, 'DELETE', { confirm: true });
   }
   cancel(job: Job) { void this.queueAction(`/api/queue/${job.id}`, 'DELETE'); }
   move(job: Job, direction: number) {
