@@ -101,3 +101,25 @@ test('long audio is transcribed in chunks with timestamps shifted to video time'
     assert.equal((await fetch(`${url}/api/videos/${other.id}/subtitles.vtt`, { headers })).status, 404);
   } finally { child.kill(); await once(child, 'exit'); whisper.close(); await rm(dir, { recursive: true, force: true }); }
 });
+
+test('cancelling during whisper stops the request and publishes no partial subtitles', { skip: !hasFfmpeg && 'FFmpeg unavailable' }, async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'subtitles-cancel-')); await writeFile(join(dir, 'keys'), 'key\n');
+  const input = join(dir, 'input.mp4');
+  assert.equal(spawnSync(ffmpeg, ['-v', 'error', '-f', 'lavfi', '-i', 'color=c=black:s=32x32:d=1', '-f', 'lavfi', '-i', 'sine=duration=1', '-c:v', 'mpeg4', '-c:a', 'aac', '-y', input]).status, 0);
+  let response; let notify; const received = new Promise(resolve => { notify = resolve; });
+  const whisper = createServer((req, res) => { response = res; req.resume(); req.on('end', notify); });
+  whisper.listen(0, '127.0.0.1'); await once(whisper, 'listening');
+  const child = spawn(process.execPath, ['dist/server/index.js'], { env: { ...process.env, KEYS_FILE: join(dir, 'keys'), DATA_DIR: join(dir, 'data'), PORT: '0', FFMPEG_PATH: ffmpeg, QUEUE_TEST_PROCESSOR_URL: '' }, stdio: ['ignore', 'pipe', 'inherit'] });
+  try {
+    const [chunk] = await once(child.stdout, 'data'); const url = `http://127.0.0.1:${String(chunk).match(/Listening on (\d+)/)[1]}`;
+    await fetch(url + '/api/model-settings', { method: 'PUT', headers: { ...headers, 'Content-Type': 'application/json' }, body: JSON.stringify({ whisper: { url: `http://127.0.0.1:${whisper.address().port}` }, llama: { url: '' } }) });
+    const video = await (await fetch(url + '/api/videos', { method: 'POST', headers: { ...headers, 'X-File-Name': 'input.mp4' }, body: await readFile(input) })).json();
+    const job = await (await fetch(url + '/api/queue', { method: 'POST', headers: { ...headers, 'Content-Type': 'application/json' }, body: JSON.stringify({ videoId: video.id }) })).json();
+    await received; const closed = once(response, 'close');
+    assert.equal((await fetch(`${url}/api/queue/${job.id}`, { method: 'DELETE', headers })).status, 200); await closed;
+    const state = (await (await fetch(url + '/api/queue', { headers })).json()).find(item => item.id === job.id);
+    assert.equal(state.status, 'cancelled');
+    assert.equal((await fetch(`${url}/api/videos/${video.id}/subtitles.srt`, { headers })).status, 404);
+    assert.equal((await fetch(`${url}/api/videos/${video.id}/subtitles.vtt`, { headers })).status, 404);
+  } finally { response?.end(); child.kill(); await once(child, 'exit'); whisper.close(); await rm(dir, { recursive: true, force: true }); }
+});

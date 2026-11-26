@@ -22,6 +22,7 @@ for (const entry of readdirSync(resultsDir, { withFileTypes: true })) {
   if (entry.name.startsWith('.subtitles-')) rmSync(join(resultsDir, entry.name), { recursive: true, force: true });
   else if (entry.isDirectory()) {
     for (const file of readdirSync(join(resultsDir, entry.name))) if (file.startsWith('.chapters-')) rmSync(join(resultsDir, entry.name, file), { recursive: true, force: true });
+    rmSync(join(resultsDir, entry.name, 'video.mkv.part'), { force: true });
   }
 }
 const db = new DatabaseSync(join(dataDir, 'library.sqlite'));
@@ -58,7 +59,7 @@ const server = createServer(async (req, res) => {
     }
     if (req.method === 'GET' && path === '/api/videos') {
       const videos = db.prepare('SELECT id, name FROM videos ORDER BY rowid').all() as { id: string; name: string }[];
-      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }).end(JSON.stringify(videos.map(video => ({ ...video, subtitles: existsSync(join(dataDir, 'results', video.id, 'subtitles.srt')) && existsSync(join(dataDir, 'results', video.id, 'subtitles.vtt')), chapters: existsSync(join(dataDir, 'results', video.id, 'chapters', 'chapters.ffmetadata')) && existsSync(join(dataDir, 'results', video.id, 'chapters', 'chapters.vtt')) })))); return;
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }).end(JSON.stringify(videos.map(video => ({ ...video, subtitles: existsSync(join(dataDir, 'results', video.id, 'subtitles.srt')) && existsSync(join(dataDir, 'results', video.id, 'subtitles.vtt')), chapters: existsSync(join(dataDir, 'results', video.id, 'chapters', 'chapters.ffmetadata')) && existsSync(join(dataDir, 'results', video.id, 'chapters', 'chapters.vtt')), mkv: existsSync(join(dataDir, 'results', video.id, 'video.mkv')) })))); return;
     }
     if (req.method === 'POST' && path === '/api/videos') {
       let name: string;
@@ -99,6 +100,13 @@ const server = createServer(async (req, res) => {
       const file = join(dataDir, 'results', chapter[1], 'chapters', `chapters.${chapter[2]}`);
       if (!db.prepare('SELECT id FROM videos WHERE id = ?').get(chapter[1]) || !existsSync(file)) { res.writeHead(404).end(); return; }
       res.writeHead(200, { 'Content-Type': chapter[2] === 'vtt' ? 'text/vtt; charset=utf-8' : 'text/plain; charset=utf-8', 'Content-Disposition': `attachment; filename="chapters.${chapter[2]}"` });
+      createReadStream(file).pipe(res); return;
+    }
+    const mkv = path.match(/^\/api\/videos\/([0-9a-f-]+)\/video\.mkv$/);
+    if (req.method === 'GET' && mkv) {
+      const file = join(dataDir, 'results', mkv[1], 'video.mkv');
+      if (!db.prepare('SELECT id FROM videos WHERE id = ?').get(mkv[1]) || !existsSync(file)) { res.writeHead(404).end(); return; }
+      res.writeHead(200, { 'Content-Type': 'video/x-matroska', 'Content-Disposition': 'attachment; filename="video.mkv"' });
       createReadStream(file).pipe(res); return;
     }
     const subtitle = path.match(/^\/api\/videos\/([0-9a-f-]+)\/subtitles\.(srt|vtt)$/);

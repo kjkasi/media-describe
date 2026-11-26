@@ -15,7 +15,8 @@ function timestamp(ms: number): string {
   return `${String(Math.floor(ms / 3600000)).padStart(2, '0')}:${String(Math.floor(ms / 60000) % 60).padStart(2, '0')}:${String(Math.floor(ms / 1000) % 60).padStart(2, '0')}.${String(ms % 1000).padStart(3, '0')}`;
 }
 
-export async function createChapters(dataDir: string, videoId: string): Promise<void> {
+export async function createChapters(dataDir: string, videoId: string, signal: AbortSignal): Promise<void> {
+  signal.throwIfAborted();
   const { url, key } = readSettings().llama;
   if (!url) throw new Error('Сервер llama.cpp не подключён');
   const results = join(dataDir, 'results', videoId);
@@ -39,10 +40,11 @@ export async function createChapters(dataDir: string, videoId: string): Promise<
   }
   const chapters: Chapter[] = [];
   for (const chunk of chunks) {
+    signal.throwIfAborted();
     const transcript = chunk.map(cue => `${timestamp(cue.start)} --> ${timestamp(cue.end)}\n${cue.text}`).join('\n\n');
     let response: Response;
     try {
-      response = await fetch(`${url.replace(/\/$/, '')}/v1/chat/completions`, { method: 'POST', headers: { 'Content-Type': 'application/json', ...(key ? { Authorization: `Bearer ${key}` } : {}) }, body: JSON.stringify({ messages: [{ role: 'system', content: 'Create video chapters from the timestamped transcript. Use the language of the speech, do not translate. Decide the number of chapters yourself. Return only JSON: {"chapters":[{"start":0,"title":"..."}]}, where start is the chapter start time in seconds in the original video.' }, { role: 'user', content: transcript }], temperature: 0 }), redirect: 'error', signal: AbortSignal.timeout(600000) });
+      response = await fetch(`${url.replace(/\/$/, '')}/v1/chat/completions`, { method: 'POST', headers: { 'Content-Type': 'application/json', ...(key ? { Authorization: `Bearer ${key}` } : {}) }, body: JSON.stringify({ messages: [{ role: 'system', content: 'Create video chapters from the timestamped transcript. Use the language of the speech, do not translate. Decide the number of chapters yourself. Return only JSON: {"chapters":[{"start":0,"title":"..."}]}, where start is the chapter start time in seconds in the original video.' }, { role: 'user', content: transcript }], temperature: 0 }), redirect: 'error', signal: AbortSignal.any([signal, AbortSignal.timeout(600000)]) });
     } catch { throw new Error('Сервер llama.cpp недоступен'); }
     if (!response.ok) throw new Error(`Ошибка llama.cpp: HTTP ${response.status}`);
     try {
@@ -62,6 +64,12 @@ export async function createChapters(dataDir: string, videoId: string): Promise<
   const metadata = `;FFMETADATA1\n${chapters.map((chapter, i) => `[CHAPTER]\nTIMEBASE=1/1000\nSTART=${chapter.start}\nEND=${chapters[i + 1]?.start ?? finalEnd}\ntitle=${escape(chapter.title)}\n`).join('')}`;
   const chapterVtt = `WEBVTT\n\n${chapters.map((chapter, i) => `${timestamp(chapter.start)} --> ${timestamp(chapters[i + 1]?.start ?? finalEnd)}\n${chapter.title}\n`).join('\n')}`;
   const temp = await mkdtemp(join(results, '.chapters-'));
-  try { await writeFile(join(temp, 'chapters.ffmetadata'), metadata); await writeFile(join(temp, 'chapters.vtt'), chapterVtt); await rename(temp, join(results, 'chapters')); }
+  try {
+    await writeFile(join(temp, 'chapters.ffmetadata'), metadata);
+    await writeFile(join(temp, 'chapters.vtt'), chapterVtt);
+    signal.throwIfAborted();
+    await rename(temp, join(results, 'chapters'));
+    if (signal.aborted) { await rm(join(results, 'chapters'), { recursive: true, force: true }); signal.throwIfAborted(); }
+  }
   finally { await rm(temp, { recursive: true, force: true }); }
 }
