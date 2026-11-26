@@ -16,9 +16,12 @@ const dataDir = process.env.DATA_DIR || join(process.cwd(), 'data');
 const sourceDir = join(dataDir, 'sources');
 mkdirSync(sourceDir, { recursive: true });
 for (const file of readdirSync(sourceDir)) if (file.endsWith('.part')) rmSync(join(sourceDir, file), { force: true });
+const resultsDir = join(dataDir, 'results');
+mkdirSync(resultsDir, { recursive: true });
+for (const file of readdirSync(resultsDir)) if (file.startsWith('.subtitles-')) rmSync(join(resultsDir, file), { recursive: true, force: true });
 const db = new DatabaseSync(join(dataDir, 'library.sqlite'));
 db.exec('CREATE TABLE IF NOT EXISTS videos (id TEXT PRIMARY KEY, name TEXT NOT NULL)');
-const handleQueue = createQueue(db);
+const handleQueue = createQueue(db, dataDir);
 const maxUpload = Number(process.env.MAX_UPLOAD_BYTES || 10737418240);
 if (!Number.isSafeInteger(maxUpload) || maxUpload < 1) throw new Error('MAX_UPLOAD_BYTES must be a positive integer');
 
@@ -49,7 +52,8 @@ const server = createServer(async (req, res) => {
       return;
     }
     if (req.method === 'GET' && path === '/api/videos') {
-      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }).end(JSON.stringify(db.prepare('SELECT id, name FROM videos ORDER BY rowid').all())); return;
+      const videos = db.prepare('SELECT id, name FROM videos ORDER BY rowid').all() as { id: string; name: string }[];
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }).end(JSON.stringify(videos.map(video => ({ ...video, subtitles: existsSync(join(dataDir, 'results', video.id, 'subtitles.srt')) && existsSync(join(dataDir, 'results', video.id, 'subtitles.vtt')) })))); return;
     }
     if (req.method === 'POST' && path === '/api/videos') {
       let name: string;
@@ -84,6 +88,13 @@ const server = createServer(async (req, res) => {
         if (!published) await unlink(final).catch(() => {});
       }
       return;
+    }
+    const subtitle = path.match(/^\/api\/videos\/([0-9a-f-]+)\/subtitles\.(srt|vtt)$/);
+    if (req.method === 'GET' && subtitle) {
+      const file = join(dataDir, 'results', subtitle[1], `subtitles.${subtitle[2]}`);
+      if (!db.prepare('SELECT id FROM videos WHERE id = ?').get(subtitle[1]) || !existsSync(file)) { res.writeHead(404).end(); return; }
+      res.writeHead(200, { 'Content-Type': subtitle[2] === 'vtt' ? 'text/vtt; charset=utf-8' : 'application/x-subrip; charset=utf-8', 'Content-Disposition': `attachment; filename="subtitles.${subtitle[2]}"` });
+      createReadStream(file).pipe(res); return;
     }
     const match = path.match(/^\/api\/videos\/([0-9a-f-]+)\/source$/);
     if (req.method === 'GET' && match) {

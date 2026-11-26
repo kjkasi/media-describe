@@ -1,10 +1,13 @@
 import { randomUUID } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { DatabaseSync } from 'node:sqlite';
+import { createSubtitles } from './subtitles.js';
+import { existsSync, rmSync } from 'node:fs';
+import { join } from 'node:path';
 
 type Job = { id: string; videoId: string; name: string; status: string; stage: string | null; error: string | null };
 
-export function createQueue(db: DatabaseSync) {
+export function createQueue(db: DatabaseSync, dataDir: string) {
   db.exec(`CREATE TABLE IF NOT EXISTS jobs (id TEXT PRIMARY KEY, video_id TEXT NOT NULL, status TEXT NOT NULL, stage TEXT, error TEXT, position INTEGER NOT NULL);
     UPDATE jobs SET status = 'interrupted', stage = NULL, error = 'Обработка прервана перезапуском' WHERE status = 'running'`);
   const list = () => db.prepare(`SELECT jobs.id, video_id AS videoId, videos.name, status, stage, error FROM jobs JOIN videos ON videos.id = jobs.video_id ORDER BY position`).all() as Job[];
@@ -14,15 +17,16 @@ export function createQueue(db: DatabaseSync) {
     const job = list().find(item => item.status === 'waiting');
     if (!job) return;
     busy = true;
-    db.prepare("UPDATE jobs SET status = 'running', stage = 'processing' WHERE id = ?").run(job.id);
+    db.prepare("UPDATE jobs SET status = 'running', stage = ? WHERE id = ?").run(process.env.QUEUE_TEST_PROCESSOR_URL ? 'processing' : 'subtitles', job.id);
     try {
       const url = process.env.QUEUE_TEST_PROCESSOR_URL;
-      if (!url) throw new Error('Обработчик видео ещё не подключён');
-      const response = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ videoId: job.videoId, jobId: job.id }) });
-      if (!response.ok) throw new Error('Ошибка тестового обработчика');
+      if (url) {
+        const response = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ videoId: job.videoId, jobId: job.id }) });
+        if (!response.ok) throw new Error('Ошибка тестового обработчика');
+      } else await createSubtitles(dataDir, job.videoId);
       db.prepare("UPDATE jobs SET status = 'completed', stage = NULL WHERE id = ?").run(job.id);
     } catch (err) {
-      db.prepare("UPDATE jobs SET status = 'failed', stage = NULL, error = ? WHERE id = ?").run(err instanceof Error ? err.message : 'Ошибка обработки', job.id);
+      db.prepare("UPDATE jobs SET status = 'failed', error = ? WHERE id = ?").run(err instanceof Error ? err.message : 'Ошибка обработки', job.id);
     } finally { busy = false; setImmediate(() => void run()); }
   }
   setImmediate(() => void run());
@@ -36,12 +40,17 @@ export function createQueue(db: DatabaseSync) {
       send(res, changed.changes ? 200 : 409, changed.changes ? { ok: true } : { error: 'Можно отменить только ожидающее задание' }); return true;
     }
     if (req.method === 'POST' && (path === '/api/queue' || (match && match[2]))) {
-      let body: { videoId?: unknown; beforeId?: unknown };
+      let body: { videoId?: unknown; beforeId?: unknown; confirmReplace?: unknown };
       try { let text = ''; for await (const chunk of req) { text += chunk; if (text.length > 4096) throw new Error(); } body = JSON.parse(text); if (!body || typeof body !== 'object') throw new Error(); }
       catch { send(res, 400, { error: 'Некорректный запрос' }); return true; }
       if (path === '/api/queue') {
         if (typeof body.videoId !== 'string' || !db.prepare('SELECT id FROM videos WHERE id = ?').get(body.videoId)) { send(res, 404, { error: 'Видео не найдено' }); return true; }
         if (db.prepare("SELECT id FROM jobs WHERE video_id = ? AND status IN ('waiting', 'running')").get(body.videoId)) { send(res, 409, { error: 'Видео уже в очереди' }); return true; }
+        const results = join(dataDir, 'results', body.videoId);
+        if (existsSync(results)) {
+          if (body.confirmReplace !== true) { send(res, 409, { error: 'Подтвердите удаление всех старых результатов' }); return true; }
+          try { rmSync(results, { recursive: true, force: true }); } catch { send(res, 500, { error: 'Не удалось удалить старые результаты' }); return true; }
+        }
         const id = randomUUID();
         db.prepare("INSERT INTO jobs (id, video_id, status, position) VALUES (?, ?, 'waiting', (SELECT COALESCE(MAX(position), 0) + 1 FROM jobs))").run(id, body.videoId);
         const job = list().find(item => item.id === id); send(res, 201, job); setImmediate(() => void run()); return true;

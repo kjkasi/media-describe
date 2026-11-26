@@ -11,7 +11,7 @@ mkdirSync(dataDir, { recursive: true });
 const db = new DatabaseSync(join(dataDir, 'settings.sqlite'));
 db.exec('CREATE TABLE IF NOT EXISTS model_settings (model TEXT PRIMARY KEY, url TEXT NOT NULL, key TEXT NOT NULL)');
 
-function readSettings(): Record<Model, Setting> {
+export function readSettings(): Record<Model, Setting> {
   const result: Record<Model, Setting> = { whisper: { url: '', key: '' }, llama: { url: '', key: '' } };
   for (const row of db.prepare('SELECT model, url, key FROM model_settings').all()) {
     if (row.model === 'whisper' || row.model === 'llama') result[row.model] = { url: String(row.url), key: String(row.key) };

@@ -117,3 +117,28 @@ test('users see shared queue changes without reloading', async () => {
     pending[0].end('ok'); await second.getByText('Завершено').waitFor({ timeout: 10000 });
   } finally { for (const res of pending) res.end(); await browser?.close(); if (server.exitCode === null) { server.kill(); await once(server, 'exit'); } processor.close(); await rm(dir, { recursive: true, force: true }); }
 });
+
+test('browser downloads generated SRT and VTT subtitles', { skip: !hasFfmpeg && 'FFmpeg unavailable' }, async () => {
+  const { createServer } = await import('node:http');
+  const { readFile } = await import('node:fs/promises');
+  const whisper = createServer((req, res) => { req.resume(); req.on('end', () => res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ segments: [{ start: 0, end: 0.5, text: 'Привет' }] }))); });
+  whisper.listen(0, '127.0.0.1'); await once(whisper, 'listening');
+  const dir = await mkdtemp(join(tmpdir(), 'browser-subtitles-')); await writeFile(join(dir, 'keys'), 'valid-key\n');
+  const file = join(dir, 'video.mp4');
+  assert.equal(spawnSync(ffmpeg, ['-v', 'error', '-f', 'lavfi', '-i', 'color=c=black:s=32x32:d=1', '-f', 'lavfi', '-i', 'sine=duration=1', '-c:v', 'mpeg4', '-c:a', 'aac', '-y', file]).status, 0);
+  const server = spawn(process.execPath, ['dist/server/index.js'], { env: { ...process.env, KEYS_FILE: join(dir, 'keys'), DATA_DIR: join(dir, 'data'), PORT: '0', QUEUE_TEST_PROCESSOR_URL: '' }, stdio: ['ignore', 'pipe', 'inherit'] });
+  let browser;
+  try {
+    const [chunk] = await once(server.stdout, 'data'); const url = `http://127.0.0.1:${String(chunk).match(/Listening on (\d+)/)[1]}`;
+    browser = await chromium.launch(process.env.BROWSER_EXECUTABLE ? { executablePath: process.env.BROWSER_EXECUTABLE } : {});
+    const page = await browser.newPage(); await page.goto(url);
+    await page.getByLabel('Ключ доступа').fill('valid-key'); await page.getByRole('button', { name: 'Войти' }).click();
+    await page.getByLabel('Адрес whisper.cpp').fill(`http://127.0.0.1:${whisper.address().port}`); await page.getByRole('button', { name: 'Сохранить настройки' }).click();
+    await page.getByLabel('Исходное видео').setInputFiles(file); await page.getByRole('button', { name: 'Загрузить' }).click(); await page.getByText('video.mp4').waitFor();
+    await page.getByRole('button', { name: 'В очередь' }).click(); await page.getByText('Завершено').waitFor({ timeout: 15000 });
+    for (const format of ['SRT', 'VTT']) {
+      const [download] = await Promise.all([page.waitForEvent('download'), page.getByRole('button', { name: `Скачать ${format}` }).click()]);
+      assert.match(await readFile(await download.path(), 'utf8'), /Привет/);
+    }
+  } finally { await browser?.close(); if (server.exitCode === null) { server.kill(); await once(server, 'exit'); } whisper.close(); await rm(dir, { recursive: true, force: true }); }
+});
