@@ -18,7 +18,12 @@ mkdirSync(sourceDir, { recursive: true });
 for (const file of readdirSync(sourceDir)) if (file.endsWith('.part')) rmSync(join(sourceDir, file), { force: true });
 const resultsDir = join(dataDir, 'results');
 mkdirSync(resultsDir, { recursive: true });
-for (const file of readdirSync(resultsDir)) if (file.startsWith('.subtitles-')) rmSync(join(resultsDir, file), { recursive: true, force: true });
+for (const entry of readdirSync(resultsDir, { withFileTypes: true })) {
+  if (entry.name.startsWith('.subtitles-')) rmSync(join(resultsDir, entry.name), { recursive: true, force: true });
+  else if (entry.isDirectory()) {
+    for (const file of readdirSync(join(resultsDir, entry.name))) if (file.startsWith('.chapters-')) rmSync(join(resultsDir, entry.name, file), { recursive: true, force: true });
+  }
+}
 const db = new DatabaseSync(join(dataDir, 'library.sqlite'));
 db.exec('CREATE TABLE IF NOT EXISTS videos (id TEXT PRIMARY KEY, name TEXT NOT NULL)');
 const handleQueue = createQueue(db, dataDir);
@@ -53,7 +58,7 @@ const server = createServer(async (req, res) => {
     }
     if (req.method === 'GET' && path === '/api/videos') {
       const videos = db.prepare('SELECT id, name FROM videos ORDER BY rowid').all() as { id: string; name: string }[];
-      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }).end(JSON.stringify(videos.map(video => ({ ...video, subtitles: existsSync(join(dataDir, 'results', video.id, 'subtitles.srt')) && existsSync(join(dataDir, 'results', video.id, 'subtitles.vtt')) })))); return;
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }).end(JSON.stringify(videos.map(video => ({ ...video, subtitles: existsSync(join(dataDir, 'results', video.id, 'subtitles.srt')) && existsSync(join(dataDir, 'results', video.id, 'subtitles.vtt')), chapters: existsSync(join(dataDir, 'results', video.id, 'chapters', 'chapters.ffmetadata')) && existsSync(join(dataDir, 'results', video.id, 'chapters', 'chapters.vtt')) })))); return;
     }
     if (req.method === 'POST' && path === '/api/videos') {
       let name: string;
@@ -88,6 +93,13 @@ const server = createServer(async (req, res) => {
         if (!published) await unlink(final).catch(() => {});
       }
       return;
+    }
+    const chapter = path.match(/^\/api\/videos\/([0-9a-f-]+)\/chapters\.(ffmetadata|vtt)$/);
+    if (req.method === 'GET' && chapter) {
+      const file = join(dataDir, 'results', chapter[1], 'chapters', `chapters.${chapter[2]}`);
+      if (!db.prepare('SELECT id FROM videos WHERE id = ?').get(chapter[1]) || !existsSync(file)) { res.writeHead(404).end(); return; }
+      res.writeHead(200, { 'Content-Type': chapter[2] === 'vtt' ? 'text/vtt; charset=utf-8' : 'text/plain; charset=utf-8', 'Content-Disposition': `attachment; filename="chapters.${chapter[2]}"` });
+      createReadStream(file).pipe(res); return;
     }
     const subtitle = path.match(/^\/api\/videos\/([0-9a-f-]+)\/subtitles\.(srt|vtt)$/);
     if (req.method === 'GET' && subtitle) {
