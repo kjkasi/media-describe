@@ -3,14 +3,14 @@ import assert from 'node:assert/strict';
 import { mkdtemp, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
 import { chromium } from 'playwright';
 
 test('browser remembers a valid key and rejects an invalid key', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'browser-access-'));
   await writeFile(join(dir, 'keys'), 'valid-key\n');
-  const server = spawn(process.execPath, ['dist/server/index.js'], { env: { ...process.env, KEYS_FILE: join(dir, 'keys'), PORT: '0' }, stdio: ['ignore', 'pipe', 'inherit'] });
+  const server = spawn(process.execPath, ['dist/server/index.js'], { env: { ...process.env, KEYS_FILE: join(dir, 'keys'), DATA_DIR: join(dir, 'data'), PORT: '0' }, stdio: ['ignore', 'pipe', 'inherit'] });
   let browser;
   try {
     const [chunk] = await Promise.race([once(server.stdout, 'data'), once(server, 'exit').then(([code]) => { throw new Error(`Server exited before listening (${code})`); })]);
@@ -33,4 +33,29 @@ test('browser remembers a valid key and rejects an invalid key', async () => {
     await browser?.close(); if (server.exitCode === null) { server.kill(); await once(server, 'exit'); }
     await rm(dir, { recursive: true, force: true });
   }
+});
+
+const ffmpeg = process.env.FFMPEG_PATH || 'ffmpeg';
+const hasFfmpeg = spawnSync(ffmpeg, ['-version'], { stdio: 'ignore' }).status === 0;
+test('browser uploads and downloads a source video', { skip: !hasFfmpeg && 'FFmpeg unavailable' }, async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'browser-upload-'));
+  await writeFile(join(dir, 'keys'), 'valid-key\n');
+  const file = join(dir, 'video.mp4');
+  assert.equal(spawnSync(ffmpeg, ['-v', 'error', '-f', 'lavfi', '-i', 'color=c=black:s=32x32:d=0.2', '-c:v', 'mpeg4', '-y', file]).status, 0);
+  const server = spawn(process.execPath, ['dist/server/index.js'], { env: { ...process.env, KEYS_FILE: join(dir, 'keys'), DATA_DIR: join(dir, 'data'), PORT: '0' }, stdio: ['ignore', 'pipe', 'inherit'] });
+  let browser;
+  try {
+    const [chunk] = await once(server.stdout, 'data');
+    const port = Number(String(chunk).match(/Listening on (\d+)/)?.[1]);
+    browser = await chromium.launch(process.env.BROWSER_EXECUTABLE ? { executablePath: process.env.BROWSER_EXECUTABLE } : {});
+    const page = await browser.newPage(); await page.goto(`http://127.0.0.1:${port}`);
+    await page.getByLabel('Ключ доступа').fill('valid-key'); await page.getByRole('button', { name: 'Войти' }).click();
+    await page.getByLabel('Исходное видео').setInputFiles(file);
+    await page.getByRole('button', { name: 'Загрузить' }).click();
+    await page.getByText('video.mp4').waitFor();
+    const [download] = await Promise.all([page.waitForEvent('download'), page.getByRole('button', { name: 'Скачать' }).click()]);
+    assert.equal(download.suggestedFilename(), 'video.mp4');
+    const { readFile } = await import('node:fs/promises');
+    assert.deepEqual(await readFile(await download.path()), await readFile(file));
+  } finally { await browser?.close(); if (server.exitCode === null) { server.kill(); await once(server, 'exit'); } await rm(dir, { recursive: true, force: true }); }
 });

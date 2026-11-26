@@ -8,7 +8,7 @@ import { once } from 'node:events';
 
 async function start(keysFile) {
   const child = spawn(process.execPath, ['dist/server/index.js'], {
-    env: { ...process.env, KEYS_FILE: keysFile, PORT: '0' }, stdio: ['ignore', 'pipe', 'inherit']
+    env: { ...process.env, KEYS_FILE: keysFile, DATA_DIR: join(keysFile, '..', 'data'), PORT: '0' }, stdio: ['ignore', 'pipe', 'inherit']
   });
   const [chunk] = await Promise.race([once(child.stdout, 'data'), once(child, 'exit').then(([code]) => { throw new Error(`Server exited before listening (${code})`); })]);
   const port = Number(String(chunk).match(/Listening on (\d+)/)?.[1]);

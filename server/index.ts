@@ -1,25 +1,86 @@
 import { createServer } from 'node:http';
-import { readFileSync, createReadStream, existsSync } from 'node:fs';
+import { readFileSync, createReadStream, existsSync, mkdirSync, readdirSync, rmSync } from 'node:fs';
+import { open, rename, unlink } from 'node:fs/promises';
 import { join } from 'node:path';
+import { randomUUID } from 'node:crypto';
+import { spawn } from 'node:child_process';
+import { DatabaseSync } from 'node:sqlite';
 
 const keysFile = process.env.KEYS_FILE;
 if (!keysFile) throw new Error('KEYS_FILE must point to the key file');
 const keys = new Set(readFileSync(keysFile, 'utf8').split(/\r?\n/).map(key => key.trim()).filter(Boolean));
 const clientDir = process.env.CLIENT_DIR || join(process.cwd(), 'dist/client');
-const server = createServer((req, res) => {
+const dataDir = process.env.DATA_DIR || join(process.cwd(), 'data');
+const sourceDir = join(dataDir, 'sources');
+mkdirSync(sourceDir, { recursive: true });
+for (const file of readdirSync(sourceDir)) if (file.endsWith('.part')) rmSync(join(sourceDir, file), { force: true });
+const db = new DatabaseSync(join(dataDir, 'library.sqlite'));
+db.exec('CREATE TABLE IF NOT EXISTS videos (id TEXT PRIMARY KEY, name TEXT NOT NULL)');
+const maxUpload = Number(process.env.MAX_UPLOAD_BYTES || 10737418240);
+if (!Number.isSafeInteger(maxUpload) || maxUpload < 1) throw new Error('MAX_UPLOAD_BYTES must be a positive integer');
+
+function validateVideo(file: string): Promise<boolean> {
+  return new Promise((resolve, reject) => {
+    const ffmpeg = spawn(process.env.FFMPEG_PATH || 'ffmpeg', ['-v', 'error', '-xerror', '-i', file, '-map', '0:v:0', '-f', 'null', '-'], { stdio: 'ignore' });
+    ffmpeg.once('error', reject);
+    ffmpeg.once('close', code => resolve(code === 0));
+  });
+}
+function error(res: import('node:http').ServerResponse, status: number, message: string) {
+  if (!res.headersSent && !res.destroyed) res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' }).end(JSON.stringify({ error: message }));
+}
+const server = createServer(async (req, res) => {
   const path = new URL(req.url || '/', 'http://localhost').pathname;
   if (path.startsWith('/api/')) {
     const authorization = req.headers.authorization;
     if (!authorization?.startsWith('Bearer ') || !keys.has(authorization.slice(7))) {
-      res.writeHead(401, { 'Content-Type': 'application/json' }).end('{"error":"Unauthorized"}');
-      return;
+      error(res, 401, 'Unauthorized'); return;
     }
     if (req.method === 'GET' && path === '/api/videos') {
-      res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }).end('[]');
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }).end(JSON.stringify(db.prepare('SELECT id, name FROM videos ORDER BY rowid').all())); return;
+    }
+    if (req.method === 'POST' && path === '/api/videos') {
+      let name: string;
+      try { name = decodeURIComponent(String(req.headers['x-file-name'] || '')); } catch { error(res, 400, 'Некорректное имя файла'); req.resume(); return; }
+      if (!name || name.length > 255 || /[\x00-\x1f\x7f/\\]/.test(name)) { error(res, 400, 'Некорректное имя файла'); req.resume(); return; }
+      if (Number(req.headers['content-length']) > maxUpload) { error(res, 413, 'Превышен максимальный размер загрузки'); req.resume(); return; }
+      const id = randomUUID(); const temp = join(sourceDir, `${id}.part`); const final = join(sourceDir, id);
+      let published = false;
+      try {
+        const file = await open(temp, 'wx');
+        try {
+          let size = 0;
+          for await (const chunk of req) {
+            size += chunk.length;
+            if (size > maxUpload) { error(res, 413, 'Превышен максимальный размер загрузки'); req.resume(); return; }
+            await file.writeFile(chunk);
+          }
+        } finally { await file.close(); }
+        if (!req.complete || res.destroyed) return;
+        if (!await validateVideo(temp)) { error(res, 422, 'Файл повреждён, не поддерживается или не содержит видеодорожку'); return; }
+        if (res.destroyed) return;
+        await rename(temp, final);
+        db.prepare('INSERT INTO videos (id, name) VALUES (?, ?)').run(id, name);
+        published = true;
+        res.writeHead(201, { 'Content-Type': 'application/json; charset=utf-8' }).end(JSON.stringify({ id, name }));
+      } catch (err) {
+        const code = (err as NodeJS.ErrnoException).code;
+        const message = err instanceof Error ? err.message : '';
+        error(res, 500, code === 'ENOSPC' || code === 'EDQUOT' || /database or disk is full/i.test(message) ? 'Недостаточно места для загрузки' : 'Не удалось загрузить или проверить видео');
+      } finally {
+        await unlink(temp).catch(() => {});
+        if (!published) await unlink(final).catch(() => {});
+      }
       return;
     }
-    res.writeHead(404).end();
-    return;
+    const match = path.match(/^\/api\/videos\/([0-9a-f-]+)\/source$/);
+    if (req.method === 'GET' && match) {
+      const video = db.prepare('SELECT name FROM videos WHERE id = ?').get(match[1]) as { name: string } | undefined;
+      if (!video || !existsSync(join(sourceDir, match[1]))) { res.writeHead(404).end(); return; }
+      res.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Content-Disposition': `attachment; filename*=UTF-8''${encodeURIComponent(video.name)}` });
+      createReadStream(join(sourceDir, match[1])).pipe(res); return;
+    }
+    res.writeHead(404).end(); return;
   }
   const file = path === '/main.js' ? 'main.js' : path === '/' || path === '/index.html' ? 'index.html' : '';
   if (!file || !existsSync(join(clientDir, file))) { res.writeHead(404).end(); return; }

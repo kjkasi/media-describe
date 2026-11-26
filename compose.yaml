@@ -3,8 +3,14 @@ services:
     build: .
     ports:
       - "${PORT:-3000}:3000"
+    environment:
+      DATA_DIR: /data
+      MAX_UPLOAD_BYTES: ${MAX_UPLOAD_BYTES:-10737418240}
     volumes:
+      - video-data:/data
       - type: bind
         source: ${KEYS_FILE:?Set KEYS_FILE to the path of an existing key file}
         target: /run/secrets/access-keys
         read_only: true
+volumes:
+  video-data:
