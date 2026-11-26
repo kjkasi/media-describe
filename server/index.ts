@@ -1,6 +1,7 @@
 import { createServer } from 'node:http';
 import { readFileSync, createReadStream, existsSync } from 'node:fs';
 import { join } from 'node:path';
+import { handleModelSettings, handleModelStatus } from './model-settings.js';
 
 const keysFile = process.env.KEYS_FILE;
 if (!keysFile) throw new Error('KEYS_FILE must point to the key file');
@@ -12,6 +13,14 @@ const server = createServer((req, res) => {
     const authorization = req.headers.authorization;
     if (!authorization?.startsWith('Bearer ') || !keys.has(authorization.slice(7))) {
       res.writeHead(401, { 'Content-Type': 'application/json' }).end('{"error":"Unauthorized"}');
+      return;
+    }
+    if (path === '/api/model-settings/status') {
+      void handleModelStatus(req, res);
+      return;
+    }
+    if (path === '/api/model-settings') {
+      void handleModelSettings(req, res);
       return;
     }
     if (req.method === 'GET' && path === '/api/videos') {

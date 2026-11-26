@@ -2,13 +2,13 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtemp, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 
 async function start(keysFile) {
   const child = spawn(process.execPath, ['dist/server/index.js'], {
-    env: { ...process.env, KEYS_FILE: keysFile, PORT: '0' }, stdio: ['ignore', 'pipe', 'inherit']
+    env: { ...process.env, KEYS_FILE: keysFile, DATA_DIR: dirname(keysFile), PORT: '0' }, stdio: ['ignore', 'pipe', 'inherit']
   });
   const [chunk] = await Promise.race([once(child.stdout, 'data'), once(child, 'exit').then(([code]) => { throw new Error(`Server exited before listening (${code})`); })]);
   const port = Number(String(chunk).match(/Listening on (\d+)/)?.[1]);

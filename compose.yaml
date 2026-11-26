@@ -8,3 +8,7 @@ services:
         source: ${KEYS_FILE:?Set KEYS_FILE to the path of an existing key file}
         target: /run/secrets/access-keys
         read_only: true
+      - app-data:/app/data
+
+volumes:
+  app-data:
