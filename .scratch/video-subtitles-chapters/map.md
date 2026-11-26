@@ -11,3 +11,5 @@
 - Ticket 05: subtitle generation implemented in 3f2feee; see issues/05-subtitles.md.
 
 - Tickets 06–08: chapters, MKV and cancellation integrated in 6605883; see ticket answers.
+
+- Ticket 09: reprocessing and deletion implemented in 0e2f849; see issues/09-reprocess-delete.md.
