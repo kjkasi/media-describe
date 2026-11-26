@@ -98,3 +98,22 @@ test('users can save model settings and see server availability without exposing
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test('users see shared queue changes without reloading', async () => {
+  const { createServer } = await import('node:http');
+  const pending = []; const processor = createServer((req, res) => { pending.push(res); req.resume(); });
+  processor.listen(0, '127.0.0.1'); await once(processor, 'listening');
+  const dir = await mkdtemp(join(tmpdir(), 'browser-queue-')); await writeFile(join(dir, 'keys'), 'valid-key\n');
+  const server = spawn(process.execPath, ['dist/server/index.js'], { env: { ...process.env, KEYS_FILE: join(dir, 'keys'), DATA_DIR: dir, PORT: '0', FFMPEG_PATH: process.execPath, QUEUE_TEST_PROCESSOR_URL: `http://127.0.0.1:${processor.address().port}` }, stdio: ['ignore', 'pipe', 'inherit'] });
+  let browser;
+  try {
+    const [chunk] = await once(server.stdout, 'data'); const url = `http://127.0.0.1:${String(chunk).match(/Listening on (\d+)/)[1]}`;
+    await fetch(url + '/api/videos', { method: 'POST', headers: { Authorization: 'Bearer valid-key', 'X-File-Name': 'shared.mp4' }, body: 'fixture' });
+    browser = await chromium.launch(process.env.BROWSER_EXECUTABLE ? { executablePath: process.env.BROWSER_EXECUTABLE } : {});
+    const first = await browser.newPage(), second = await browser.newPage();
+    for (const page of [first, second]) { await page.goto(url); await page.getByLabel('Ключ доступа').fill('valid-key'); await page.getByRole('button', { name: 'Войти' }).click(); await page.getByText('shared.mp4').waitFor(); }
+    await first.getByRole('button', { name: 'В очередь' }).click();
+    await second.getByText('Выполняется: обработка').waitFor({ timeout: 10000 });
+    pending[0].end('ok'); await second.getByText('Завершено').waitFor({ timeout: 10000 });
+  } finally { for (const res of pending) res.end(); await browser?.close(); if (server.exitCode === null) { server.kill(); await once(server, 'exit'); } processor.close(); await rm(dir, { recursive: true, force: true }); }
+});

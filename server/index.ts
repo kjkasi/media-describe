@@ -6,6 +6,7 @@ import { randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { DatabaseSync } from 'node:sqlite';
 import { handleModelSettings, handleModelStatus } from './model-settings.js';
+import { createQueue } from './queue.js';
 
 const keysFile = process.env.KEYS_FILE;
 if (!keysFile) throw new Error('KEYS_FILE must point to the key file');
@@ -17,6 +18,7 @@ mkdirSync(sourceDir, { recursive: true });
 for (const file of readdirSync(sourceDir)) if (file.endsWith('.part')) rmSync(join(sourceDir, file), { force: true });
 const db = new DatabaseSync(join(dataDir, 'library.sqlite'));
 db.exec('CREATE TABLE IF NOT EXISTS videos (id TEXT PRIMARY KEY, name TEXT NOT NULL)');
+const handleQueue = createQueue(db);
 const maxUpload = Number(process.env.MAX_UPLOAD_BYTES || 10737418240);
 if (!Number.isSafeInteger(maxUpload) || maxUpload < 1) throw new Error('MAX_UPLOAD_BYTES must be a positive integer');
 
@@ -37,6 +39,7 @@ const server = createServer(async (req, res) => {
     if (!authorization?.startsWith('Bearer ') || !keys.has(authorization.slice(7))) {
       error(res, 401, 'Unauthorized'); return;
     }
+    if (await handleQueue(req, res, path)) return;
     if (path === '/api/model-settings/status') {
       void handleModelStatus(req, res);
       return;

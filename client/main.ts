@@ -5,6 +5,7 @@ import { bootstrapApplication } from '@angular/platform-browser';
 import { CommonModule } from '@angular/common';
 
 interface Video { id: string; name: string; }
+interface Job { id: string; videoId: string; name: string; status: string; stage: string | null; error: string | null; }
 @Component({
   selector: 'app-root', standalone: true, imports: [CommonModule],
   template: `
@@ -23,7 +24,16 @@ interface Video { id: string; name: string; }
         </form>
         <p *ngIf="uploading">Загрузка и проверка видео…</p>
         <p *ngIf="!videos.length">Библиотека пуста</p>
-        <ul><li *ngFor="let video of videos">{{ video.name }} <button type="button" (click)="download(video)">Скачать</button></li></ul>
+        <ul><li *ngFor="let video of videos">{{ video.name }} <button type="button" (click)="download(video)">Скачать</button> <button type="button" (click)="enqueue(video)">В очередь</button></li></ul>
+        <h2>Очередь обработки</h2>
+        <p *ngIf="!jobs.length">Очередь пуста</p>
+        <ol><li *ngFor="let job of jobs">{{ job.name }} — {{ jobStatus(job) }} <span *ngIf="job.error">{{ job.error }}</span>
+          <ng-container *ngIf="job.status === 'waiting'">
+            <button type="button" (click)="move(job, -1)" [disabled]="!canMove(job, -1)">Выше</button>
+            <button type="button" (click)="move(job, 1)" [disabled]="!canMove(job, 1)">Ниже</button>
+            <button type="button" (click)="cancel(job)">Отменить</button>
+          </ng-container>
+        </li></ol>
       </section>
       <p role="alert" *ngIf="error">{{ error }}</p>
       <div *ngIf="authenticated">
@@ -54,20 +64,20 @@ interface Video { id: string; name: string; }
     label, input { display: block; margin-bottom: .75rem; } button { padding: .4rem 1rem; }`]
 })
 class AppComponent {
-  authenticated = false; uploading = false; error = ''; videos: Video[] = [];
+  authenticated = false; uploading = false; error = ''; videos: Video[] = []; jobs: Job[] = [];
   settingsError = '';
   settings = { whisper: { url: '', hasKey: false }, llama: { url: '', hasKey: false } };
   status = { whisper: 'unconfigured', llama: 'unconfigured' };
   private readonly changeDetector = inject(ChangeDetectorRef);
   private key = '';
-  constructor() { const key = localStorage.getItem('accessKey'); if (key) void this.authenticate(key); }
+  constructor() { const key = localStorage.getItem('accessKey'); if (key) void this.authenticate(key); setInterval(() => { if (this.authenticated) void this.refreshShared(); }, 2000); }
   login(key: string, event: Event) { event.preventDefault(); void this.authenticate(key); }
   async authenticate(key: string) {
     try {
       const response = await fetch('/api/videos', { headers: { Authorization: `Bearer ${key}` } });
       if (response.status === 401) { localStorage.removeItem('accessKey'); this.authenticated = false; this.error = 'Недействительный ключ'; }
       else if (!response.ok) this.error = 'Не удалось подключиться к серверу';
-      else { this.videos = await response.json(); this.key = key; localStorage.setItem('accessKey', key); this.error = ''; this.authenticated = true; await this.loadSettings(); }
+      else { this.videos = await response.json(); this.key = key; localStorage.setItem('accessKey', key); this.error = ''; this.authenticated = true; await this.refreshShared(); await this.loadSettings(); }
     } catch { this.error = 'Не удалось подключиться к серверу'; }
     this.changeDetector.detectChanges();
   }
@@ -80,6 +90,29 @@ class AppComponent {
       else { this.videos = [...this.videos, await response.json()]; input.value = ''; }
     } catch { this.error = 'Загрузка прервана. Начните загрузку заново'; }
     this.uploading = false; this.changeDetector.detectChanges();
+  }
+  async refreshShared() {
+    try {
+      const [videos, queue] = await Promise.all([fetch('/api/videos', { headers: this.headers() }), fetch('/api/queue', { headers: this.headers() })]);
+      if (!videos.ok || !queue.ok) throw new Error();
+      this.videos = await videos.json(); this.jobs = await queue.json();
+    } catch { this.error = 'Не удалось обновить очередь'; }
+    this.changeDetector.detectChanges();
+  }
+  jobStatus(job: Job) { return ({ waiting: 'Ожидает', running: 'Выполняется: обработка', completed: 'Завершено', failed: 'Ошибка', cancelled: 'Отменено', interrupted: 'Прервано' } as Record<string, string>)[job.status] || job.status; }
+  canMove(job: Job, direction: number) { const waiting = this.jobs.filter(item => item.status === 'waiting'); const index = waiting.findIndex(item => item.id === job.id); return index >= 0 && index + direction >= 0 && index + direction < waiting.length; }
+  async queueAction(path: string, method: string, body?: object) {
+    try {
+      const response = await fetch(path, { method, headers: { ...this.headers(), ...(body ? { 'Content-Type': 'application/json' } : {}) }, ...(body ? { body: JSON.stringify(body) } : {}) });
+      if (!response.ok) { const result = await response.json(); throw new Error(result.error); }
+      this.error = ''; await this.refreshShared();
+    } catch (err) { this.error = err instanceof Error ? err.message : 'Ошибка очереди'; this.changeDetector.detectChanges(); }
+  }
+  enqueue(video: Video) { void this.queueAction('/api/queue', 'POST', { videoId: video.id }); }
+  cancel(job: Job) { void this.queueAction(`/api/queue/${job.id}`, 'DELETE'); }
+  move(job: Job, direction: number) {
+    const waiting = this.jobs.filter(item => item.status === 'waiting'); const index = waiting.findIndex(item => item.id === job.id); const other = waiting[index + direction];
+    if (other) void this.queueAction(`/api/queue/${direction < 0 ? job.id : other.id}/move`, 'POST', { beforeId: direction < 0 ? other.id : job.id });
   }
   async download(video: Video) {
     try {
