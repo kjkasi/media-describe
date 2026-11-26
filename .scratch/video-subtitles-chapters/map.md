@@ -13,3 +13,5 @@
 - Tickets 06–08: chapters, MKV and cancellation integrated in 6605883; see ticket answers.
 
 - Ticket 09: reprocessing and deletion implemented in 0e2f849; see issues/09-reprocess-delete.md.
+
+- Ticket 10: end-to-end tests and deployment docs in a792e57; see issues/10-end-to-end.md.
