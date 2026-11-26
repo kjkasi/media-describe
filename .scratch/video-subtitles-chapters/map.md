@@ -5,3 +5,5 @@
 - Ticket 01: access foundation implemented in eecd4c7; see issues/01-access.md for validation and Docker limitation.
 
 - Tickets 02 and 04: upload and shared model settings integrated in c5b9ce4; see their Answer sections.
+
+- Ticket 03: persistent queue implemented in 7bc7137; see issues/03-queue.md.
