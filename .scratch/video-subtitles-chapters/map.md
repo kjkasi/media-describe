@@ -7,3 +7,5 @@
 - Tickets 02 and 04: upload and shared model settings integrated in c5b9ce4; see their Answer sections.
 
 - Ticket 03: persistent queue implemented in 7bc7137; see issues/03-queue.md.
+
+- Ticket 05: subtitle generation implemented in 3f2feee; see issues/05-subtitles.md.
