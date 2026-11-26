@@ -63,6 +63,11 @@ test('restart marks the running job interrupted and resumes persisted waiting jo
     assert.equal((await request(server.url, '/api/queue', 'GET', undefined, 'bad')).status, 401);
     pending[1].end('ok');
     await waitFor(async () => (await (await request(server.url, '/api/queue')).json()).find(j => j.id === jobs[1].id).status === 'completed');
+    const retry = await request(server.url, '/api/queue', 'POST', { videoId: queue.find(j => j.id === jobs[0].id).videoId });
+    assert.equal(retry.status, 201);
+    await waitFor(() => pending.length === 3); pending[2].end('ok');
+    const retried = await retry.json();
+    await waitFor(async () => (await (await request(server.url, '/api/queue')).json()).find(j => j.id === retried.id).status === 'completed');
   } finally { for (const res of pending) res.end(); await stop(server); processor.close(); await rm(dir, { recursive: true, force: true }); }
 });
 
@@ -76,4 +81,26 @@ test('unconfigured processor reports failure rather than fabricated results', as
     assert.match(failed.error, /не подключён/);
     assert.equal((await request(server.url, `/api/queue/${job.id}`, 'DELETE')).status, 409);
   } finally { await stop(server); await rm(dir, { recursive: true, force: true }); }
+});
+
+test('cancelling a running job aborts its processor and starts the next job', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'queue-cancel-')); await writeFile(join(dir, 'keys'), 'key\n');
+  const pending = []; const processor = createServer((req, res) => { pending.push(res); req.resume(); });
+  processor.listen(0, '127.0.0.1'); await once(processor, 'listening');
+  const server = await start(dir, `http://127.0.0.1:${processor.address().port}`);
+  try {
+    const jobs = [];
+    for (const name of ['one', 'two']) {
+      const video = await (await fetch(server.url + '/api/videos', { method: 'POST', headers: { ...auth, 'X-File-Name': name }, body: 'fixture' })).json();
+      jobs.push(await (await request(server.url, '/api/queue', 'POST', { videoId: video.id })).json());
+    }
+    await waitFor(() => pending.length === 1);
+    const closed = once(pending[0], 'close');
+    assert.equal((await request(server.url, `/api/queue/${jobs[0].id}`, 'DELETE')).status, 200);
+    await closed; await waitFor(() => pending.length === 2);
+    const queue = await (await request(server.url, '/api/queue')).json();
+    assert.equal(queue.find(j => j.id === jobs[0].id).status, 'cancelled');
+    pending[1].end('ok');
+    await waitFor(async () => (await (await request(server.url, '/api/queue')).json()).find(j => j.id === jobs[1].id).status === 'completed');
+  } finally { for (const res of pending) res.end(); await stop(server); processor.close(); await rm(dir, { recursive: true, force: true }); }
 });

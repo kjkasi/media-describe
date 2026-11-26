@@ -31,8 +31,8 @@ interface Job { id: string; videoId: string; name: string; status: string; stage
           <ng-container *ngIf="job.status === 'waiting'">
             <button type="button" (click)="move(job, -1)" [disabled]="!canMove(job, -1)">Выше</button>
             <button type="button" (click)="move(job, 1)" [disabled]="!canMove(job, 1)">Ниже</button>
-            <button type="button" (click)="cancel(job)">Отменить</button>
           </ng-container>
+          <button type="button" *ngIf="job.status === 'waiting' || job.status === 'running'" (click)="cancel(job)">Отменить</button>
         </li></ol>
       </section>
       <p role="alert" *ngIf="error">{{ error }}</p>
