@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { DatabaseSync } from 'node:sqlite';
+import { handleModelSettings, handleModelStatus } from './model-settings.js';
 
 const keysFile = process.env.KEYS_FILE;
 if (!keysFile) throw new Error('KEYS_FILE must point to the key file');
@@ -35,6 +36,14 @@ const server = createServer(async (req, res) => {
     const authorization = req.headers.authorization;
     if (!authorization?.startsWith('Bearer ') || !keys.has(authorization.slice(7))) {
       error(res, 401, 'Unauthorized'); return;
+    }
+    if (path === '/api/model-settings/status') {
+      void handleModelStatus(req, res);
+      return;
+    }
+    if (path === '/api/model-settings') {
+      void handleModelSettings(req, res);
+      return;
     }
     if (req.method === 'GET' && path === '/api/videos') {
       res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }).end(JSON.stringify(db.prepare('SELECT id, name FROM videos ORDER BY rowid').all())); return;
