@@ -1,0 +1,10 @@
+services:
+  app:
+    build: .
+    ports:
+      - "${PORT:-3000}:3000"
+    volumes:
+      - type: bind
+        source: ${KEYS_FILE:?Set KEYS_FILE to the path of an existing key file}
+        target: /run/secrets/access-keys
+        read_only: true
